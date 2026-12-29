@@ -2,6 +2,8 @@
 #ifndef TEXTMODE
 #include "../Features/Players/PlayerUtils.h"
 
+#include <cstring>
+
 MAKE_SIGNATURE(CTFPlayerPanel_GetTeam, "client.dll", "8B 91 ? ? ? ? 83 FA ? 74 ? 48 8B 05", 0x0);
 #endif
 MAKE_SIGNATURE(vgui_Panel_SetBgColor, "client.dll", "89 91 ? ? ? ? C3 CC CC CC CC CC CC CC CC CC 48 8B 41", 0x0);
@@ -14,8 +16,19 @@ MAKE_SIGNATURE(CVGui_RunFrame, "vgui2.dll", "48 8B C4 53 48 81 EC", 0x0);
 static int s_iPlayerIndex;
 static void* s_pTeamStatus;
 
+static int32_t ReadPanelDisplacement(uintptr_t dwAddress)
+{
+	int32_t iDisplacement;
+	std::memcpy(&iDisplacement, reinterpret_cast<const void*>(dwAddress), sizeof(iDisplacement));
+	return iDisplacement;
+}
+
 static inline void SetScoreboardColor(int iIndex, Color_t& tColor)
 {
+	auto pResource = H::Entities.GetResource();
+	if (!pResource || iIndex <= 0 || !pResource->IsValid(iIndex))
+		return;
+
 	if (iIndex == I::EngineClient->GetLocalPlayer())
 		tColor = Vars::Colors::Local.Value;
 	else if (H::Entities.IsFriend(iIndex))
@@ -27,8 +40,7 @@ static inline void SetScoreboardColor(int iIndex, Color_t& tColor)
 	else
 		return;
 
-	auto pResource = H::Entities.GetResource();
-	if (pResource && !pResource->m_bAlive(iIndex))
+	if (!pResource->m_bAlive(iIndex))
 		tColor = tColor.Lerp({ 127, 127, 127, tColor.a }, 0.5f);
 }
 
@@ -41,19 +53,35 @@ MAKE_HOOK(CTFPlayerPanel_GetTeam, S::CTFPlayerPanel_GetTeam(), int,
 	const auto dwDesired = S::CTFTeamStatusPlayerPanel_Update_GetTeam_Call();
 
 	int iReturn = CALL_ORIGINAL(rcx);
+	if (dwRetAddr != dwDesired)
+		return iReturn;
 
-	if (auto pResource = H::Entities.GetResource(); dwRetAddr == dwDesired && pResource)
+	// The first instruction after this call reads the panel's player index.
+	const auto dwPanel = uintptr_t(rcx);
+	const auto iPlayerOffset = ReadPanelDisplacement(dwDesired + 2);
+	const int iPlayerIndex = *reinterpret_cast<const int*>(dwPanel + iPlayerOffset);
+	s_iPlayerIndex = iPlayerIndex > 0 && iPlayerIndex <= MAX_PLAYERS ? iPlayerIndex : 0;
+
+	auto pResource = H::Entities.GetResource();
+	const int iLocalIndex = I::EngineClient->GetLocalPlayer();
+	if (!pResource || !s_iPlayerIndex || iLocalIndex <= 0 || !pResource->IsValid(iLocalIndex))
+		return iReturn;
+
+	const int iLocalTeam = pResource->m_iTeam(iLocalIndex);
+	if (Vars::Visuals::UI::RevealScoreboard.Value && !SDK::CleanScreenshot())
+		iReturn = iLocalTeam;
+
+	// Match the native update's health-bar load and cached-health comparison.
+	static const auto dwHealthUpdate = U::Memory.FindOptionalSignature("client.dll",
+		"48 8B 8F ? ? ? ? 48 85 C9 0F 84 ? ? ? ? 48 83 BF ? ? ? ? 00 0F 84 ? ? ? ? "
+		"8B 44 24 ? 3B 87 ? ? ? ? 0F 84 ? ? ? ? 0F 29 74 24 ? 89 87");
+	if (dwHealthUpdate)
 	{
-		s_iPlayerIndex = *reinterpret_cast<int*>(uintptr_t(rcx) + 580);
-
-		int iLocalTeam = pResource->m_iTeam(I::EngineClient->GetLocalPlayer());
-
-		if (Vars::Visuals::UI::RevealScoreboard.Value && !SDK::CleanScreenshot())
-			iReturn = iLocalTeam;
-		
-		if (auto pHealthBar = *reinterpret_cast<void**>(uintptr_t(rcx) + 688);
+		const auto iHealthBarOffset = ReadPanelDisplacement(dwHealthUpdate + 3);
+		const auto iCachedHealthOffset = ReadPanelDisplacement(dwHealthUpdate + 0x24);
+		if (auto pHealthBar = *reinterpret_cast<void* const*>(dwPanel + iHealthBarOffset);
 			pHealthBar && U::Memory.CallVirtual<34, bool>(pHealthBar) != (iReturn == iLocalTeam))
-			*reinterpret_cast<int*>(uintptr_t(rcx) + 624) = -1;
+			*reinterpret_cast<int*>(dwPanel + iCachedHealthOffset) = -1;
 	}
 
 	return iReturn;
@@ -62,7 +90,7 @@ MAKE_HOOK(CTFPlayerPanel_GetTeam, S::CTFPlayerPanel_GetTeam(), int,
 MAKE_HOOK(vgui_Panel_SetBgColor, S::vgui_Panel_SetBgColor(), void,
 	void* rcx, Color_t color)
 {
-	DEBUG_RETURN(CTFPlayerPanel_GetTeam, rcx, color);
+	DEBUG_RETURN(vgui_Panel_SetBgColor, rcx, color);
 
 #ifndef TEXTMODE
 	const auto dwRetAddr = uintptr_t(_ReturnAddress());
