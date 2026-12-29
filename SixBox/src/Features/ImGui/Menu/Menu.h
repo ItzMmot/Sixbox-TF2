@@ -36,6 +36,7 @@ private:
 
 public:
 	void Render();
+	void ReleaseItemIcons();
 	void AddOutput(const char* sFunction, const char* sLog, Color_t tColor = Vars::Menu::Theme::Accent.Value);
 	void ShowNotification(const char* sTitle, const char* sMessage);
 	void ShowDeferredNotification(const char* sTitle, const char* sMessage);

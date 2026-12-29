@@ -14,25 +14,39 @@
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 MAKE_HOOK(Direct3DDevice9_Present, U::Memory.GetVirtual(I::DirectXDevice, 17), HRESULT,
-	IDirect3DDevice9* pDevice, const RECT* pSource, const RECT* pDestination, const RGNDATA* pDirtyRegion)
+	IDirect3DDevice9* pDevice, const RECT* pSource, const RECT* pDestination, HWND hDestWindowOverride, const RGNDATA* pDirtyRegion)
 {
-	DEBUG_RETURN(Direct3DDevice9_Present, pDevice, pSource, pDestination, pDirtyRegion);
+	DEBUG_RETURN(Direct3DDevice9_Present, pDevice, pSource, pDestination, hDestWindowOverride, pDirtyRegion);
+
+	if (pDevice != I::DirectXDevice)
+		return CALL_ORIGINAL(pDevice, pSource, pDestination, hDestWindowOverride, pDirtyRegion);
 
 	if (!G::Unload)
 	{
-		F::Render.Render(pDevice);
+		// Keep presenting the game while the desktop owns focus, without drawing into a lost device.
+		const HWND hGame = WndProc::hwWindow;
+		if ((!hGame || (GetForegroundWindow() == hGame && !IsIconic(hGame)))
+			&& pDevice->TestCooperativeLevel() == D3D_OK)
+			F::Render.Render(pDevice);
+		else
+		{
+			F::Menu.m_bInputReady = false;
+			F::CaptureOverlay.Hide();
+			F::Aura.Hide();
+		}
 		SDK::TickCleanScreenshot();
 	}
 	else
 	{
 		F::MenuBackground.ReleaseDevice();
-    F::Karaoke.ReleaseDevice();
+		F::Karaoke.ReleaseDevice();
+		F::Menu.ReleaseItemIcons();
 		F::Aura.Release();
 		F::CaptureOverlay.ReleaseDeviceObjects();
 		F::SteamProfileCache.ReleaseTextures();
 	}
 
-	return CALL_ORIGINAL(pDevice, pSource, pDestination, pDirtyRegion);
+	return CALL_ORIGINAL(pDevice, pSource, pDestination, hDestWindowOverride, pDirtyRegion);
 }
 
 MAKE_HOOK(Direct3DDevice9_Reset, U::Memory.GetVirtual(I::DirectXDevice, 16), HRESULT,
@@ -40,8 +54,12 @@ MAKE_HOOK(Direct3DDevice9_Reset, U::Memory.GetVirtual(I::DirectXDevice, 16), HRE
 {
 	DEBUG_RETURN(Direct3DDevice9_Reset, pDevice, pPresentationParameters);
 
+	if (pDevice != I::DirectXDevice)
+		return CALL_ORIGINAL(pDevice, pPresentationParameters);
+
 	F::MenuBackground.ReleaseDevice();
-    F::Karaoke.ReleaseDevice();
+	F::Karaoke.ReleaseDevice();
+	F::Menu.ReleaseItemIcons();
 
 	F::Aura.Release();
 	F::CaptureOverlay.ReleaseDeviceObjects();
@@ -49,7 +67,8 @@ MAKE_HOOK(Direct3DDevice9_Reset, U::Memory.GetVirtual(I::DirectXDevice, 16), HRE
 	F::SteamProfileCache.ReleaseTextures();
 	ImGui_ImplDX9_InvalidateDeviceObjects();
 	const HRESULT Original = CALL_ORIGINAL(pDevice, pPresentationParameters);
-	ImGui_ImplDX9_CreateDeviceObjects();
+	if (SUCCEEDED(Original) && F::Render.m_bLoaded)
+		ImGui_ImplDX9_CreateDeviceObjects();
 	return Original;
 }
 

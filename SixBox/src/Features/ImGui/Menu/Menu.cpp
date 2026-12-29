@@ -2206,6 +2206,12 @@ namespace
 
 }
 
+void CMenu::ReleaseItemIcons()
+{
+	// The fallback texture pool must be released before IDirect3DDevice9::Reset.
+	s_mItemIcons.clear();
+}
+
 void CMenu::MenuSkins(int iTab)
 {
 	using namespace ImGui;
