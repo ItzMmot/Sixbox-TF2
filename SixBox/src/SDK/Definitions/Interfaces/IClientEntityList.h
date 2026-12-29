@@ -25,5 +25,7 @@ MAKE_INTERFACE_VERSION(IClientEntityList, ClientEntityList, "client.dll", "VClie
 
 inline IHandleEntity* CBaseHandle::Get() const
 {
+	if (!IsValid() || !I::ClientEntityList)
+		return nullptr;
 	return reinterpret_cast<IHandleEntity*>(I::ClientEntityList->GetClientEntityFromHandle(m_Index));
 }

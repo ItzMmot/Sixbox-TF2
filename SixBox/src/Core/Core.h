@@ -8,6 +8,7 @@
 class CCore
 {
 private:
+	std::atomic_bool m_bHostShutdown = false;
 	bool m_bFailed = false;
 	bool m_bFailed2 = false;
 	std::stringstream m_ssFailStream;
@@ -15,6 +16,7 @@ private:
 public:
 	void Load();
 	void Loop();
+	void BeginHostShutdown();
 	void Unload();
 
 	void AppendFailText(const char* sMessage);

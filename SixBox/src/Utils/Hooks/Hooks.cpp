@@ -64,12 +64,12 @@ bool CHooks::Initialize()
 	return true;
 }
 
-bool CHooks::Unload()
+void CHooks::Disable()
 {
 	if (!m_bInitialized)
-		return true;
+		return;
 
-	m_bFailed = MH_DisableHook(MH_ALL_HOOKS) != MH_OK;
+	m_bFailed = MH_DisableHook(MH_ALL_HOOKS) != MH_OK || m_bFailed;
 #ifndef TEXTMODE
 	if (WndProc::hwWindow && WndProc::Original && GetWindowLongPtr(WndProc::hwWindow, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(WndProc::Func))
 	{
@@ -78,6 +78,14 @@ bool CHooks::Unload()
 		m_bFailed = m_bFailed || GetWindowLongPtr(hWindow, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(WndProc::Func);
 	}
 #endif
+}
+
+bool CHooks::Unload()
+{
+	if (!m_bInitialized)
+		return true;
+
+	Disable();
 	Sleep(250);
 	m_bFailed = MH_Uninitialize() != MH_OK || m_bFailed;
 	m_bInitialized = false;

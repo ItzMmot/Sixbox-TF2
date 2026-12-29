@@ -83,6 +83,7 @@ public:
 
 public:
 	bool Initialize();
+	void Disable();
 	bool Unload();
 };
 

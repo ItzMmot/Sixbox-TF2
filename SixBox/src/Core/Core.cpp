@@ -242,12 +242,29 @@ void CCore::Loop()
 		if (m_bUnload)
 			break;
 #else
-		bool bShouldUnload = U::KeyHandler.Down(VK_F11, true) && SDK::IsGameWindowInFocus() || m_bUnload;
+		const bool bShouldUnload = m_bUnload || (!m_bHostShutdown && U::KeyHandler.Down(VK_F11, true) && SDK::IsGameWindowInFocus());
 		if (bShouldUnload)
 			break;
 #endif 
 		Sleep(15);
 	}
+}
+
+void CCore::BeginHostShutdown()
+{
+	// Detach while the game still owns its interfaces. Keep the trampoline alive
+	// until the host call returns and the worker can finish unloading.
+	if (m_bHostShutdown.exchange(true))
+		return;
+
+	G::Unload = true;
+	U::Hooks.Disable();
+	SDK::ShutdownSteamScreenshotHook();
+	F::SteamProfileCache.Shutdown();
+	H::Events.Unload();
+	U::BytePatches.Unload();
+	F::TelemetryBlocker.Unload();
+	H::ConVars.Restore();
 }
 
 void CCore::Unload()
@@ -263,28 +280,37 @@ void CCore::Unload()
 		return;
 	}
 
-	SDK::ShutdownSteamScreenshotHook();
-	F::SteamProfileCache.Shutdown();
+	if (!m_bHostShutdown)
+	{
+		SDK::ShutdownSteamScreenshotHook();
+		F::SteamProfileCache.Shutdown();
+	}
 
 #ifndef TEXTMODE
 	F::MenuBackground.Shutdown();
-	F::Materials.RequestUnload();
-	for (int i = 0; i < 200 && !F::Materials.IsUnloadComplete(); ++i)
-		Sleep(10);
-	F::RenderSync.WaitIdle(1000);
-    F::Aura.WaitIdle(1000);
-#endif
+	if (!m_bHostShutdown)
+	{
+		F::Materials.RequestUnload();
+		for (int i = 0; i < 200 && !m_bHostShutdown && !F::Materials.IsUnloadComplete(); ++i)
+			Sleep(10);
+		F::RenderSync.WaitIdle(1000);
+		F::Aura.WaitIdle(1000);
+	}
 
-#ifndef TEXTMODE
 	m_bFailed2 = !U::Hooks.Unload() || m_bFailed2;
-	F::SkinChanger.Unload();
-    F::Karaoke.Shutdown();
-    F::ESP.Shutdown();
+	// Only a manual unload needs to restore live weapon and wearable entities.
+	if (!m_bHostShutdown)
+		F::SkinChanger.Unload();
+	F::Karaoke.Shutdown();
+	F::ESP.Shutdown();
 	F::CaptureOverlay.Shutdown();
 #endif
+	F::NavEngine.Shutdown();
+	if (m_bHostShutdown)
+		return;
+
 	U::BytePatches.Unload();
 	H::Events.Unload();
-	F::NavEngine.Shutdown();
 	F::TelemetryBlocker.Unload();
 
 	if (F::Menu.m_bIsOpen)
