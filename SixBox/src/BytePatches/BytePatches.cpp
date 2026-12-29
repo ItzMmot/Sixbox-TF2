@@ -137,6 +137,18 @@ bool CBytePatches::Initialize()
 		BytePatch("client.dll", "80 7C 24 20 7B 0F 85 ? ? ? ? 48 8B C8 E8", 0x5, "75 0C 90 90 90 90"),
 	};
 
+	// CVisibleShadowList::EnumShadow resolves the caster handle. Its null branch
+	// currently leads to ComputeBoundingSphere; use the existing exit jump instead.
+	constexpr auto sMissingShadowCaster =
+		"48 8B F8 48 85 C0 0F 84 FB 00 00 00 48 8B 10 48 8B C8 FF 92 E0 00 00 00 "
+		"48 8B F0 48 85 C0 74 61 48 8B 10 48 8B C8 FF 52 38 B9 FF FF 00 00 66 3B C1 74 37 "
+		"0F B7 C0 48 69 C8 88 00 00 00 48 8B 05 ? ? ? ? 0F B7 54 01 08 F6 C2 04 74 12 "
+		"8B C3 38 05 ? ? ? ? 0F 95 C0 FF C0 83 F8 01 EB 1B F6 C2 10 74 1C E9 94 03 00 00";
+	if (U::Memory.FindOptionalSignature("client.dll", sMissingShadowCaster))
+		m_vPatches.emplace_back("client.dll", sMissingShadowCaster, 0x8, "59");
+	else
+		SDK::Output("init", "Shadow caster fix unavailable for this TF2 build.", WARNING_COLOR, OUTPUT_CONSOLE | OUTPUT_DEBUG);
+
 	bool bFail = false;
 	for (auto& tPatch : m_vPatches)
 	{
