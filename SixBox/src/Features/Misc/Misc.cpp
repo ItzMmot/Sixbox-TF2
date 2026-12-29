@@ -216,6 +216,10 @@ void CMisc::AutoEdgebug(CTFPlayer* pLocal, CUserCmd* pCmd)
 		}
 	}
 
+	// A rising path always fails the first velocity check. Keep active plans above.
+	if (pLocal->m_vecVelocity().z >= 0.f)
+		return;
+
 	size_t iSize = pLocal->GetIntermediateDataSize();
 	auto pDataMap = pLocal->GetPredDescMap();
 	if (!pDataMap)
@@ -277,28 +281,37 @@ void CMisc::AutoEdgebug(CTFPlayer* pLocal, CUserCmd* pCmd)
 	if (bShouldStrafe && abs(Math::NormalizeAngle(flStartYaw + flYawDelta) - flStartYaw) > Vars::Misc::Movement::AutoEdgebugStrafeMaxDelta.Value)
 		bShouldStrafe = false;
 
-	const int iMaxTicks = TIME_TO_TICKS(1.5f);
-	int iMaxStages = bShouldStrafe ? 4 : 2;
-
+	// Replan each command. Bound long falls to 16 steps per straight path
+	// and 32 per strafe stance, so neither stance can starve the other.
+	constexpr int iMaxTicks = 16;
+	const int iMaxStages = bShouldStrafe ? 4 : 2;
+	const int iStrafeSamples = std::clamp(Vars::Misc::Movement::AutoEdgebugStrafeSamples.Value, 3, 15);
+	// Preserve the original yaw progression through the two straight stages.
+	float flYawRange = flYawDelta * 4.f / (iStrafeSamples * iStrafeSamples);
 	bool bSuccess = false;
 	std::vector<Vector> vPath;
-	const int iStrafeSamples = Vars::Misc::Movement::AutoEdgebugStrafeSamples.Value;
+	vPath.reserve(iMaxTicks + 1);
 	for (int iStage = 0; iStage < iMaxStages; iStage++)
 	{
-		float flMaxYawDelta = abs(flYawDelta);
-		float flYawDeltaAdd = flYawDelta /= iStrafeSamples;
-		bool bEnd = false, bStrafe = iStage >= 2, bCrouch = iStage % 2 == 0;
+		const bool bStrafe = iStage >= 2, bCrouch = iStage % 2 == 0;
+		const int iSamples = bStrafe ? iStrafeSamples : 1;
+		const float flYawStep = flYawRange / iSamples;
+		if (bStrafe)
+			flYawRange += flYawStep;
 
 		I::MoveHelper->SetHost(pLocal);
-		while (!bEnd)
+		int iStepsLeft = 2 * iMaxTicks;
+		for (int i = 0; i < iSamples && iStepsLeft && !bSuccess; ++i)
 		{
+			// Rotate the first sample across commands when a fall consumes the budget.
+			const int iSample = (static_cast<unsigned>(pCmd->command_number) / 4 + i) % iSamples;
+			flYawDelta = flYawStep * (iSample + 1);
 			// restoring a prediction copy is ~5 times faster than calling RestoreEntityToPredictedFrame every time (plus its not even correct to use it here)
 			CPredictionCopy copy = { PC_EVERYTHING, pLocal, PC_DATA_NORMAL, pOriginalData, PC_DATA_PACKED};
 			copy.TransferData("EdgebugReset", iLocalIdx, pDataMap);
 
 			vPath.clear();
 			vPath.push_back(pLocal->m_vecOrigin());
-			bEnd = !bStrafe || abs(flYawDelta) >= flMaxYawDelta;
 
 			G::DummyCmd = *pCmd;
 			G::DummyCmd.buttons = bCrouch ? (G::DummyCmd.buttons | IN_DUCK) : (G::DummyCmd.buttons & ~IN_DUCK);
@@ -324,7 +337,7 @@ void CMisc::AutoEdgebug(CTFPlayer* pLocal, CUserCmd* pCmd)
 
 			CMoveData moveData;
 			Vector vOriginalVelocity;
-			for (int iTick = 1; iTick <= iMaxTicks; iTick++)
+			for (int iTick = 1; iTick <= iMaxTicks && iStepsLeft; iTick++)
 			{
 				Vector vPreviousVelocity = pLocal->m_vecVelocity();
 				bool bWasOnSolid = pLocal->OnSolid();
@@ -340,6 +353,7 @@ void CMisc::AutoEdgebug(CTFPlayer* pLocal, CUserCmd* pCmd)
 
 				I::Prediction->SetLocalViewAngles(G::DummyCmd.viewangles);
 				I::Prediction->SetupMove(pLocal, &G::DummyCmd, I::MoveHelper, &moveData);
+				--iStepsLeft;
 				I::GameMovement->ProcessMovement(pLocal, &moveData); // dont mind the sudden water splashing sounds, its just your ghost copy drowning in another realm
 				I::Prediction->FinishMove(pLocal, pCmd, &moveData);
 				vPath.push_back(pLocal->m_vecOrigin());
@@ -370,7 +384,7 @@ void CMisc::AutoEdgebug(CTFPlayer* pLocal, CUserCmd* pCmd)
 							m_vEdgeBugMove = { moveData.m_flForwardMove, moveData.m_flSideMove };
 						}
 						m_vEdgebugPath = vPath;
-						m_bEdgeBug = bEnd = bSuccess = true;
+						m_bEdgeBug = bSuccess = true;
 						fRunStrafe();
 						m_bEdgeBugRepredict = !m_bEdgeBug;
 					}
@@ -381,8 +395,6 @@ void CMisc::AutoEdgebug(CTFPlayer* pLocal, CUserCmd* pCmd)
 			I::Prediction->m_bInPrediction = bOldInPrediction;
 			I::GlobalVars->frametime = flOldFrametime;
 			I::GlobalVars->curtime = flOldCurtime;
-
-			flYawDelta += flYawDeltaAdd;
 		}
 		I::MoveHelper->SetHost(nullptr);
 		pLocal->m_pCurrentCommand() = nullptr;
@@ -1071,7 +1083,7 @@ void CMisc::EdgeJump(CTFPlayer* pLocal, CUserCmd* pCmd, bool bPost)
 void CMisc::ResetEdgebug()
 {
 	m_iEdgeBugMoveStage = EBStageEnum::Normal;
-	m_iEdgeBugTicksLeft = m_iEdgeBugTicksTotal = 0;
+	m_iEdgeBugTicksLeft = m_iEdgeBugTicksTotal = m_iEdgeBugTicksUntilLand = 0;
 	m_flEdgeBugStartYaw = m_flEdgeBugYawDelta = 0.f;
 	m_vEdgeBugMove.Zero();
 	m_vEdgebugPath.clear();
