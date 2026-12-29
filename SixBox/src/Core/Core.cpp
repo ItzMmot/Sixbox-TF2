@@ -103,37 +103,51 @@ void CCore::LogFailText()
 #endif
 }
 
-static bool ModulesLoaded()
+static bool ModulesLoaded(const char*& sPending)
 {
 #ifndef TEXTMODE
 	if (!SDK::GetTeamFortressWindow())
+	{
+		sPending = "TF2 window";
 		return false;
+	}
 #endif
 
-	if (GetModuleHandleA("client.dll"))
+	static constexpr const char* s_aRequiredModules[] = {
+		"client.dll", "engine.dll", "server.dll", "tier0.dll", "vstdlib.dll",
+		"vgui2.dll", "vguimatsurface.dll", "materialsystem.dll", "inputsystem.dll",
+		"vphysics.dll", "steamclient64.dll"
+	};
+	for (const char* sModule : s_aRequiredModules)
 	{
-		// Check I::ClientModeShared and I::UniformRandomStream here so that we wait until they get initialized
-		auto dwDest = U::Memory.FindSignature("client.dll", "48 8B 0D ? ? ? ? 48 8B 10 48 8B 19 48 8B C8 FF 92");
-		if (!dwDest || !*reinterpret_cast<void**>(U::Memory.RelToAbs(dwDest)))
+		if (!GetModuleHandleA(sModule))
+		{
+			sPending = sModule;
 			return false;
-
-		dwDest = U::Memory.FindSignature("client.dll", "48 8B 0D ? ? ? ? F3 0F 59 CA 44 8D 42");
-		if (!dwDest || !*reinterpret_cast<void**>(U::Memory.RelToAbs(dwDest)))
-			return false;
+		}
 	}
-	else 
+	if (!GetModuleHandleA("shaderapidx9.dll") && !GetModuleHandleA("shaderapivk.dll"))
+	{
+		sPending = "shaderapidx9.dll / shaderapivk.dll";
 		return false;
-	return GetModuleHandleA("engine.dll") &&
-		GetModuleHandleA("server.dll") &&
-		GetModuleHandleA("tier0.dll") &&
-		GetModuleHandleA("vstdlib.dll") &&
-		GetModuleHandleA("vgui2.dll") &&
-		GetModuleHandleA("vguimatsurface.dll") &&
-		GetModuleHandleA("materialsystem.dll") &&
-		GetModuleHandleA("inputsystem.dll") &&
-		GetModuleHandleA("vphysics.dll") &&
-		GetModuleHandleA("steamclient64.dll") &&
-		(GetModuleHandleA("shaderapidx9.dll") || GetModuleHandleA("shaderapivk.dll"));
+	}
+
+	// Interface initialization reports missing signatures. Only wait for matched globals.
+	static const auto uClientMode = U::Memory.FindSignature("client.dll", "48 8B 0D ? ? ? ? 48 8B 10 48 8B 19 48 8B C8 FF 92");
+	if (uClientMode && !*reinterpret_cast<void**>(U::Memory.RelToAbs(uClientMode)))
+	{
+		sPending = "ClientModeShared";
+		return false;
+	}
+
+	static const auto uRandomStream = U::Memory.FindSignature("client.dll", kUniformRandomStreamSignature);
+	if (uRandomStream && !*reinterpret_cast<void**>(U::Memory.RelToAbs(uRandomStream)))
+	{
+		sPending = "UniformRandomStream";
+		return false;
+	}
+
+	return true;
 }
 
 void CCore::Load()
@@ -153,12 +167,13 @@ void CCore::Load()
 	{
 		SDK::CInitTimingScope tWait("Core.Load wait modules");
 		float flTime = 0.f;
-		while (!ModulesLoaded())
+		const char* sPending = nullptr;
+		while (!ModulesLoaded(sPending))
 		{
 			Sleep(500), flTime += 0.5f;
 			if (m_bUnload = m_bFailed = flTime >= 60.f)
 			{
-				AppendFailText("Failed to load");
+				AppendFailText(std::format("Failed to load (timed out waiting for {})", sPending).c_str());
 				return;
 			}
 			if (m_bUnload = m_bFailed = U::KeyHandler.Down(VK_F11, true))
